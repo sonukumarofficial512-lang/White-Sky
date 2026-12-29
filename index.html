@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WhiteSky</title>
+<style>
+:root{--bg:#eaf4fd;--card:#fff;--fg:#102438;--mut:#526a80;--line:#cfe0ef;--acc:#0a6ed1;--on:#fff;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1624;--card:#122135;--fg:#e8f2fb;--mut:#9cb3c8;--line:#27405a;--acc:#6bb8ff;--on:#06111d;--bad:#ff9b93;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+header,main{max-width:560px;margin:auto;padding:12px 16px}
+main{display:flex;flex-direction:column;gap:12px;padding-bottom:90px}
+h1{margin:0;color:var(--acc);font-size:28px}h2{margin:0;font-size:18px}p{margin:0}.mut{color:var(--mut);font-size:14px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px;min-width:0}
+input,textarea{width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{font:600 14px system-ui,sans-serif;border:1px solid var(--line);border-radius:99px;background:none;color:var(--fg);padding:7px 13px;cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:var(--on)}button.on{color:var(--acc);border-color:var(--acc)}button:disabled{opacity:.5}
+.text{white-space:pre-wrap;overflow-wrap:anywhere}.cm{border-top:1px solid var(--line);padding-top:6px;overflow-wrap:anywhere}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+nav button{border:0}
+#msg{position:fixed;left:16px;right:16px;bottom:70px;max-width:528px;margin:auto;background:var(--card);border:2px solid var(--acc);border-radius:12px;padding:10px 14px}
+#msg.bad{border-color:var(--bad);color:var(--bad)}
+</style>
+</head>
+<body>
+<header><h1>WhiteSky</h1></header>
+<main id="view"><p class="mut">Load ho raha hai…</p></main>
+<nav id="nav" hidden>
+  <button data-v="home">🏠 Home</button><button data-v="explore">🔍 Explore</button>
+  <button data-v="post">➕ Post</button><button data-v="me">👤 Profile</button>
+</nav>
+<div id="msg" role="status" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const URL_ = "https://jbvbbegcxstdrrjvcnon.supabase.co";
+const KEY = "sb_publishable_cCsJi-A-AzaOnUORYrpwuQ_AJ9YSDJD";   // yeh public key hai
+const view = document.getElementById("view"), nav = document.getElementById("nav");
+let db, me = null, tab = "home", feedMode = "latest", turn = 0;
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+let timer;
+function say(text, bad) {
+  const m = document.getElementById("msg");
+  m.textContent = text; m.className = bad ? "bad" : ""; m.hidden = false;
+  clearTimeout(timer); timer = setTimeout(() => m.hidden = true, 6000);
+}
+async function run(query) {
+  const { data, error } = await query;
+  if (error) { say("Gadbad hui: " + error.message, true); throw error; }
+  return data;
+}
+function btn(label, fn, cls) {
+  const b = el("button", { type: "button", textContent: label, className: cls || "" });
+  b.onclick = async () => { b.disabled = true; try { await fn(b); } catch (e) { console.error(e); } b.disabled = false; };
+  return b;
+}
+function field(type, placeholder, extra = {}) {
+  const i = el("input", { type, placeholder, required: true, ...extra });
+  i.setAttribute("aria-label", placeholder);
+  return i;
+}
+function form(label, fields, fn) {
+  const go = el("button", { className: "go", textContent: label });
+  const f = el("form", { className: "box" }, ...fields, go);
+  f.onsubmit = async e => { e.preventDefault(); go.disabled = true; try { await fn(); } catch (x) { console.error(x); } go.disabled = false; };
+  return f;
+}
+
+function authScreen() {
+  nav.hidden = true;
+  const email = field("email", "Email", { autocomplete: "email" });
+  const pass = field("password", "Password (kam se kam 8 akshar)", { minLength: 8, autocomplete: "current-password" });
+  const creds = () => ({ email: email.value.trim(), password: pass.value });
+  view.replaceChildren(
+    el("h2", { textContent: "Apni baat kahiye" }),
+    form("Login", [email, pass], () => run(db.auth.signInWithPassword(creds()))),
+    el("div", { className: "row" },
+      btn("Naya account banayein", async () => {
+        if (!email.reportValidity() || !pass.reportValidity()) return;
+        const d = await run(db.auth.signUp({ ...creds(), options: { emailRedirectTo: location.origin + location.pathname } }));
+        if (!d.session) say("Email check karke account verify karein.");
+      }),
+      btn("Password bhool gaye?", async () => {
+        if (!email.reportValidity()) return;
+        await run(db.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: location.origin + location.pathname }));
+        say("Password badalne ka link email par bheja gaya.");
+      })),
+    el("p", { className: "mut", textContent: "Upar email aur password bhar kar Login ya Naya account dabayein." }));
+}
+function newPasswordScreen() {
+  nav.hidden = true;
+  const pass = field("password", "Naya password", { minLength: 8, autocomplete: "new-password" });
+  view.replaceChildren(form("Password badlein", [pass], async () => {
+    await run(db.auth.updateUser({ password: pass.value })); say("Password badal gaya."); show("home");
+  }));
+}
+
+const POST = "id,body,created_at,user_id,profiles!posts_user_id_fkey(username,display_name),likes(user_id),reposts(user_id),comments(id)";
+
+function postCard(p, following) {
+  const card = el("article", { className: "box" });
+  const mine = p.user_id === me.id;
+  card.append(
+    el("strong", { textContent: p.profiles.display_name }),
+    el("p", { className: "mut", textContent: "@" + p.profiles.username + " · " + new Date(p.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) }),
+    el("p", { className: "text", textContent: p.body }));
+
+  const toggle = (table, list, icon) => {
+    let on = list.some(x => x.user_id === me.id), n = list.length;
+    return btn(icon + " " + n, async b => {
+      await run(on ? db.from(table).delete().eq("post_id", p.id).eq("user_id", me.id)
+                   : db.from(table).insert({ post_id: p.id }));
+      on = !on; n += on ? 1 : -1;
+      b.textContent = icon + " " + n; b.className = on ? "on" : "";
+    }, on ? "on" : "");
+  };
+
+  const box = el("div", { className: "box", hidden: true });
+  const loadComments = async () => {
+    const list = await run(db.from("comments").select("id,body,user_id,profiles!comments_user_id_fkey(username)").eq("post_id", p.id).order("created_at").limit(100));
+    const input = field("text", "Comment likhein", { maxLength: 280 });
+    box.replaceChildren(
+      ...list.map(c => el("div", { className: "cm" },
+        el("strong", { textContent: "@" + c.profiles.username + ": " }), c.body,
+        c.user_id === me.id ? btn("Hatayein", async () => { await run(db.from("comments").delete().eq("id", c.id)); await loadComments(); }) : null)),
+      form("Bhejein", [input], async () => {
+        if (!input.value.trim()) return;
+        await run(db.from("comments").insert({ post_id: p.id, body: input.value.trim() })); await loadComments();
+      }));
+  };
+
+  const actions = el("div", { className: "row" },
+    toggle("likes", p.likes, "♥"), toggle("reposts", p.reposts, "⇄"),
+    btn("💬 " + p.comments.length, async () => { box.hidden = !box.hidden; if (!box.hidden) await loadComments(); }));
+
+  let sure = false;
+  if (mine) actions.append(btn("Hatayein", async b => {
+    if (!sure) { sure = true; b.textContent = "Pakka hatayein?"; return; }
+    await run(db.from("posts").delete().eq("id", p.id)); card.remove();
+  }));
+  else actions.append(
+    btn(following.has(p.user_id) ? "Unfollow" : "Follow", async () => {
+      await run(following.has(p.user_id)
+        ? db.from("follows").delete().eq("follower_id", me.id).eq("following_id", p.user_id)
+        : db.from("follows").insert({ following_id: p.user_id }));
+      show(tab);
+    }),
+    btn("Report", async b => {
+      if (!sure) { sure = true; b.textContent = "Pakka report karein?"; return; }
+      await run(db.from("reports").insert({ post_id: p.id, reason: "User ne report kiya" }));
+      b.textContent = "Report ho gaya";
+    }),
+    btn("Block", async b => {
+      if (b.textContent === "Block") { b.textContent = "Pakka block karein?"; return; }
+      await run(db.from("blocks").insert({ blocked_id: p.user_id })); show(tab);
+    }));
+  card.append(actions, box);
+  return card;
+}
+
+// 20-20 post karke load karta hai
+async function feed(target, { search, author, onlyFollowing }, mine) {
+  const follows = await run(db.from("follows").select("following_id").eq("follower_id", me.id));
+  const following = new Set(follows.map(f => f.following_id));
+  const list = el("div", { className: "box", style: "background:none;border:0;padding:0;gap:12px" });
+  let from = 0;
+  const more = btn("Aur dikhayein", load);
+  async function load() {
+    let q = db.from("posts").select(POST).order("created_at", { ascending: false }).range(from, from + 19);
+    if (search) q = q.ilike("body", "%" + search.replace(/[\\%_]/g, "\\$&") + "%");
+    if (author) q = q.eq("user_id", author);
+    if (onlyFollowing) q = q.in("user_id", [me.id, ...following]);
+    const rows = await run(q);
+    list.append(...rows.map(p => postCard(p, following)));
+    from += rows.length; more.hidden = rows.length < 20;
+    if (!from) list.append(el("p", { className: "mut", textContent: "Abhi yahan koi post nahi hai." }));
+  }
+  await load();
+  if (mine === turn) target.replaceChildren(list, more);
+}
+
+async function profileScreen(mine) {
+  const p = await run(db.from("profiles").select("*").eq("id", me.id).single());
+  const [a, b, blocks] = await Promise.all([
+    db.from("follows").select("*", { count: "exact", head: true }).eq("following_id", me.id),
+    db.from("follows").select("*", { count: "exact", head: true }).eq("follower_id", me.id),
+    run(db.from("blocks").select("blocked_id,profiles!blocks_blocked_id_fkey(username)"))]);
+  const name = field("text", "Naam", { value: p.display_name, maxLength: 50 });
+  const user = field("text", "Username (a-z, 0-9, _)", { value: p.username, pattern: "[a-z0-9_]{3,20}" });
+  const bio = field("text", "Bio", { value: p.bio, maxLength: 160, required: false });
+  const posts = el("div");
+  if (mine !== turn) return;
+  view.replaceChildren(
+    el("p", { textContent: (a.count || 0) + " followers · " + (b.count || 0) + " following" }),
+    form("Profile save karein", [name, user, bio], async () => {
+      await run(db.from("profiles").update({ display_name: name.value.trim(), username: user.value, bio: bio.value.trim() }).eq("id", me.id));
+      say("Profile save ho gayi.");
+    }),
+    ...blocks.map(x => btn("Unblock @" + x.profiles.username, async () => {
+      await run(db.from("blocks").delete().eq("blocked_id", x.blocked_id)); show("me");
+    })),
+    btn("Logout", () => run(db.auth.signOut())),
+    el("h2", { textContent: "Mere post" }), posts);
+  await feed(posts, { author: me.id }, mine);
+}
+
+async function show(name) {
+  tab = name; const mine = ++turn; nav.hidden = false;
+  [...nav.children].forEach(b => b.className = b.dataset.v === name ? "on" : "");
+  view.replaceChildren(el("p", { className: "mut", textContent: "Load ho raha hai…" }));
+  try {
+    if (name === "post") {
+      const t = el("textarea", { maxLength: 280, rows: 5, required: true, placeholder: "Kya chal raha hai?" });
+      t.setAttribute("aria-label", "Naya post");
+      view.replaceChildren(form("Post karein", [t], async () => {
+        if (!t.value.trim()) return;
+        await run(db.from("posts").insert({ body: t.value.trim() })); show("home");
+      }));
+    } else if (name === "me") {
+      await profileScreen(mine);
+    } else if (name === "explore") {
+      const out = el("div"), q = field("search", "Post mein khojein");
+      view.replaceChildren(form("Khojein", [q], () => feed(out, { search: q.value.trim() }, mine)), out);
+      await feed(out, {}, mine);
+    } else {
+      const out = el("div");
+      const pick = (mode, label) => btn(label, () => { feedMode = mode; show("home"); }, feedMode === mode ? "on" : "");
+      view.replaceChildren(el("div", { className: "row" }, pick("latest", "Latest"), pick("following", "Following")), out);
+      out.append(el("p", { className: "mut", textContent: "Load ho raha hai…" }));
+      await feed(out, { onlyFollowing: feedMode === "following" }, mine);
+    }
+  } catch (e) {
+    console.error(e);
+    if (mine === turn) view.replaceChildren(el("p", { textContent: "Load nahi ho paya. Internet check karein." }), btn("Dobara koshish karein", () => show(name)));
+  }
+}
+
+if (!window.supabase) {
+  view.replaceChildren(el("p", { textContent: "App load nahi hua. Internet check karke page refresh karein." }));
+} else {
+  db = window.supabase.createClient(URL_, KEY);
+  [...nav.children].forEach(b => b.onclick = () => show(b.dataset.v));
+  db.auth.onAuthStateChange((event, session) => setTimeout(() => {
+    const was = me && me.id; me = session && session.user;
+    if (event === "PASSWORD_RECOVERY") newPasswordScreen();
+    else if (!me) { turn++; authScreen(); }
+    else if (was !== me.id) show("home");
+  }, 0));
+}
+</script>
+</body>
+</html>
