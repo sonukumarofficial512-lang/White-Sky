@@ -22,13 +22,17 @@ nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px
 nav button{border:0;padding:7px 6px;font-size:13px}
 .av{width:40px;height:40px;border-radius:50%;object-fit:cover;background:var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
 .photo{width:100%;max-height:480px;object-fit:contain;border-radius:10px}
+.msg{max-width:85%;align-self:flex-start;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 12px;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.mine{align-self:flex-end;border-color:var(--acc)}
+a{color:var(--acc)}
+.check{display:flex;gap:8px;align-items:flex-start}.check input{width:auto;margin-top:5px}
 .tag{color:var(--acc);border:0;padding:0;border-radius:0;font:inherit}
 #msg{position:fixed;left:16px;right:16px;bottom:70px;max-width:528px;margin:auto;background:var(--card);border:2px solid var(--acc);border-radius:12px;padding:10px 14px}
 #msg.bad{border-color:var(--bad);color:var(--bad)}
 </style>
 </head>
 <body>
-<header><h1>WhiteSky</h1></header>
+<header class="row" style="justify-content:space-between"><h1>WhiteSky</h1><button id="chatBtn" type="button" hidden>💬 Chat</button></header>
 <main id="view"><p class="mut">Load ho raha hai…</p></main>
 <nav id="nav" hidden>
   <button data-v="home">🏠 Home</button><button data-v="explore">🔍 Explore</button>
@@ -40,7 +44,7 @@ nav button{border:0;padding:7px 6px;font-size:13px}
 <script>
 const URL_ = "https://jbvbbegcxstdrrjvcnon.supabase.co";
 const KEY = "sb_publishable_cCsJi-A-AzaOnUORYrpwuQ_AJ9YSDJD";   // yeh public key hai
-const view = document.getElementById("view"), nav = document.getElementById("nav");
+const view = document.getElementById("view"), nav = document.getElementById("nav"), chatBtn = document.getElementById("chatBtn");
 let db, me = null, tab = "home", feedMode = "latest", turn = 0;
 
 function el(tag, props = {}, ...kids) {
@@ -135,8 +139,10 @@ function listen() {
   if (!me) return;
   channel = db.channel("alerts-" + me.id).on("postgres_changes",
     { event: "INSERT", schema: "public", table: "notifications", filter: "user_id=eq." + me.id },
-    () => { badge(); if (tab === "alerts") show("alerts"); }).subscribe();
-  badge();
+    () => { badge(); if (tab === "alerts") show("alerts"); })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: "receiver_id=eq." + me.id },
+    () => { chatBadge(); if (tab === "chats") show("chats"); else if (tab === "chat" && refreshChat) refreshChat(); }).subscribe();
+  badge(); chatBadge();
 }
 
 async function alertsScreen(mine) {
@@ -176,7 +182,8 @@ async function exploreScreen(mine, query) {
       users.append(el("h2", { textContent: "Log" }), ...found.map(u => el("div", { className: "box" },
         el("div", { className: "row" }, avatar(u),
           el("strong", { textContent: u.display_name + " @" + u.username }),
-          u.id === me.id ? null : followBtn(u.id, following)))));
+          u.id === me.id ? null : followBtn(u.id, following),
+          u.id === me.id ? null : messageBtn(u)))));
       if (!found.length) users.append(note("Koi user nahi mila."));
     }
     await feed(posts, { search: text }, mine);
@@ -214,17 +221,112 @@ async function adminScreen(mine) {
     banned.length ? "" : note("Koi suspended user nahi hai."));
 }
 
+// yahan apna sampark email likhein
+const CONTACT = "";
+const contactLine = CONTACT ? "Sampark: " + CONTACT : "Sampark email jald joda jayega.";
+const DOCS = {
+  privacy: ["Privacy Policy", [
+    ["Hum kya rakhte hain", "Aapka email, password (surakshit roop mein, padhne layak nahi), naam, username, bio, photo, post, comment, like, follow, block, report, notification aur chat message."],
+    ["Kyon", "Sirf WhiteSky chalane, aapko login karane aur platform ko surakshit rakhne ke liye. Hum aapka data bechte nahi hain."],
+    ["Kaun dekh sakta hai", "Naam, username, bio, post, photo, like, comment aur follow sabko dikh sakte hain. Photo ka link jiske paas ho, wo use dekh sakta hai. Chat sirf bhejne aur paane wale ko app mein dikhta hai, lekin end-to-end encrypted nahi hai, isliye WhiteSky chalane wala database mein use dekh sakta hai."],
+    ["Data kahan hai", "Database aur photo Supabase ke server (Ireland) par hain. Website GitHub Pages par hai, aur kuch code jsDelivr se load hota hai. In sevaon ko aapka IP address jaisi takneeki jankari mil sakti hai. Login yaad rakhne ke liye aapke browser mein data rehta hai."],
+    ["Data mitana", "Profile mein Account delete se aapka account, post, photo aur message mita diye jate hain. Seva dene walon ke backup mein kuch samay tak copy reh sakti hai."],
+    ["Umar", "WhiteSky sirf 18 saal ya usse upar ke logon ke liye hai."]]],
+  terms: ["Terms aur niyam", [
+    ["Kaun use kar sakta hai", "Aapki umar 18 saal ya usse zyada honi chahiye. Apne account aur password ki zimmedari aapki hai."],
+    ["Kya mana hai", "Gaali, dhamki, pareshan karna, nafrat failana, ashleel saamagri, bachchon ko nuksaan pahunchane wali koi bhi cheez, dhokha, spam, kisi aur ki pehchan banana, kisi ki niji jankari ya bina ijazat photo daalna, aur gair-kanooni kaam."],
+    ["Aapki saamagri", "Aapki post aapki hai. WhiteSky ko use dikhane aur store karne ki ijazat aap dete hain. Sirf wahi daalein jiska aapko adhikar hai."],
+    ["Karwai", "Niyam todne par post hataya ja sakta hai ya account band kiya ja sakta hai. Galat post Report karein."],
+    ["Testing version", "WhiteSky abhi testing mein hai. Seva ruk sakti hai ya data kho sakta hai."]]]
+};
+function docScreen(name) {
+  const [title, parts] = DOCS[name];
+  turn++;
+  view.replaceChildren(
+    btn("← Wapas", () => me ? show("me") : authScreen()),
+    el("h2", { textContent: title }),
+    ...parts.map(([h, t]) => el("div", { className: "box" }, el("strong", { textContent: h }), el("p", { textContent: t }))),
+    note(contactLine + " Aakhri badlav: 30 December 2026."));
+  scrollTo(0, 0);
+}
+const docLinks = () => el("div", { className: "row" },
+  btn("Privacy Policy", () => docScreen("privacy")), btn("Terms", () => docScreen("terms")));
+
+async function chatListScreen(mine) {
+  const rows = await run(db.from("messages")
+    .select("sender_id,receiver_id,body,read,created_at,from:profiles!messages_sender_id_fkey(id,username,display_name,avatar_path),to:profiles!messages_receiver_id_fkey(id,username,display_name,avatar_path)")
+    .order("created_at", { ascending: false }).limit(200));
+  if (mine !== turn) return;
+  const chats = new Map();
+  for (const m of rows) {
+    const other = m.sender_id === me.id ? m.to : m.from;
+    if (!chats.has(other.id)) chats.set(other.id, { other, last: m.body, unread: 0 });
+    if (m.receiver_id === me.id && !m.read) chats.get(other.id).unread++;
+  }
+  view.replaceChildren(el("h2", { textContent: "Chat" }),
+    ...[...chats.values()].map(c => el("div", { className: "box" },
+      el("div", { className: "row" }, avatar(c.other), el("strong", { textContent: c.other.display_name + " @" + c.other.username })),
+      note((c.unread ? "● " + c.unread + " naye · " : "") + c.last.slice(0, 80)),
+      btn("Kholein", () => show("chat", c.other)))),
+    chats.size ? "" : note("Abhi koi chat nahi hai. Explore mein kisi ko khojein aur Message dabayein."));
+}
+
+let refreshChat = null;
+async function chatScreen(mine, other) {
+  const list = el("div", { className: "box", style: "background:none;border:0;padding:0" });
+  let latest = 0;
+  async function load() {
+    const my = ++latest;
+    const rows = await run(db.from("messages").select("id,sender_id,body,created_at")
+      .or("and(sender_id.eq." + me.id + ",receiver_id.eq." + other.id + "),and(sender_id.eq." + other.id + ",receiver_id.eq." + me.id + ")")
+      .order("created_at", { ascending: false }).limit(100));
+    if (mine !== turn || my !== latest) return;
+    list.replaceChildren(...rows.reverse().map(m => el("div", { className: "msg" + (m.sender_id === me.id ? " mine" : "") },
+      m.body, note(new Date(m.created_at).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" })),
+      m.sender_id === me.id ? btn("Hatayein", async () => { await run(db.from("messages").delete().eq("id", m.id)); await load(); }) : null)));
+    await run(db.from("messages").update({ read: true }).eq("sender_id", other.id).eq("receiver_id", me.id).eq("read", false));
+    chatBadge();
+  }
+  const input = field("text", "Message likhein", { maxLength: 1000, autocomplete: "off" });
+  view.replaceChildren(btn("← Saari chat", () => show("chats")),
+    el("div", { className: "row" }, avatar(other), el("strong", { textContent: "@" + other.username })), list,
+    form("Bhejein", [input], async () => {
+      const body = input.value.trim();
+      if (!body) return;
+      await run(db.from("messages").insert({ receiver_id: other.id, body }));
+      input.value = ""; await load(); scrollTo(0, document.body.scrollHeight);
+    }));
+  await load();
+  if (mine === turn) { refreshChat = load; scrollTo(0, document.body.scrollHeight); }
+}
+async function chatBadge() {
+  if (!me) return;
+  const { count } = await db.from("messages").select("id", { count: "exact", head: true }).eq("receiver_id", me.id).eq("read", false);
+  chatBtn.textContent = "💬 Chat" + (count ? " (" + count + ")" : "");
+}
+const messageBtn = user => btn("Message", () => show("chat", user));
+
+async function deleteAccount() {
+  const { data: files } = await db.storage.from("media").list(me.id, { limit: 1000 });
+  if (files && files.length) await run(db.storage.from("media").remove(files.map(f => me.id + "/" + f.name)));
+  await run(db.rpc("delete_account"));
+  await db.auth.signOut({ scope: "local" });
+  say("Aapka account mita diya gaya.");
+}
+
 function authScreen() {
-  nav.hidden = true;
+  nav.hidden = true; chatBtn.hidden = true;
   const email = field("email", "Email", { autocomplete: "email" });
   const pass = field("password", "Password (kam se kam 8 akshar)", { minLength: 8, autocomplete: "current-password" });
   const creds = () => ({ email: email.value.trim(), password: pass.value });
+  const agree = el("input", { type: "checkbox" });
   view.replaceChildren(
     el("h2", { textContent: "Apni baat kahiye" }),
     form("Login", [email, pass], () => run(db.auth.signInWithPassword(creds()))),
     el("div", { className: "row" },
       btn("Naya account banayein", async () => {
         if (!email.reportValidity() || !pass.reportValidity()) return;
+        if (!agree.checked) { say("Account banane ke liye neeche wale box par tick karein.", true); return; }
         const d = await run(db.auth.signUp({ ...creds(), options: { emailRedirectTo: location.origin + location.pathname } }));
         if (!d.session) say("Email check karke account verify karein.");
       }),
@@ -233,7 +335,8 @@ function authScreen() {
         await run(db.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: location.origin + location.pathname }));
         say("Password badalne ka link email par bheja gaya.");
       })),
-    el("p", { className: "mut", textContent: "Upar email aur password bhar kar Login ya Naya account dabayein." }));
+    el("label", { className: "check" }, agree, "Naya account: meri umar 18+ hai aur main Terms aur Privacy Policy se sehmat hoon."),
+    docLinks());
 }
 function newPasswordScreen() {
   nav.hidden = true;
@@ -294,6 +397,7 @@ function postCard(p, following) {
         : db.from("follows").insert({ following_id: p.user_id }));
       show(tab);
     }),
+    messageBtn({ id: p.user_id, ...p.profiles }),
     btn("Report", async b => {
       if (!sure) { sure = true; b.textContent = "Pakka report karein?"; return; }
       await run(db.from("reports").insert({ post_id: p.id, reason: "User ne report kiya" }));
@@ -358,12 +462,17 @@ async function profileScreen(mine) {
       await run(db.from("blocks").delete().eq("blocked_id", x.blocked_id)); show("me");
     })),
     btn("Logout", () => run(db.auth.signOut())),
+    docLinks(),
+    btn("Account delete karein", async b => {
+      if (b.textContent === "Account delete karein") { b.textContent = "Pakka? Sab hamesha ke liye mit jayega"; return; }
+      await deleteAccount();
+    }),
     el("h2", { textContent: "Mere post" }), posts);
   await feed(posts, { author: me.id }, mine);
 }
 
 async function show(name, query) {
-  tab = name; const mine = ++turn; nav.hidden = false;
+  tab = name; const mine = ++turn; nav.hidden = false; chatBtn.hidden = false; refreshChat = null;
   [...nav.children].forEach(b => b.className = b.dataset.v === name ? "on" : "");
   view.replaceChildren(el("p", { className: "mut", textContent: "Load ho raha hai…" }));
   try {
@@ -379,6 +488,10 @@ async function show(name, query) {
         catch (e) { await removePic(image_path); throw e; }
         show("home");
       }));
+    } else if (name === "chats") {
+      await chatListScreen(mine);
+    } else if (name === "chat") {
+      await chatScreen(mine, query);
     } else if (name === "alerts") {
       await alertsScreen(mine);
     } else if (name === "admin") {
@@ -396,7 +509,7 @@ async function show(name, query) {
     }
   } catch (e) {
     console.error(e);
-    if (mine === turn) view.replaceChildren(el("p", { textContent: "Load nahi ho paya. Internet check karein." }), btn("Dobara koshish karein", () => show(name)));
+    if (mine === turn) view.replaceChildren(el("p", { textContent: "Load nahi ho paya. Internet check karein." }), btn("Dobara koshish karein", () => show(name, query)));
   }
 }
 
@@ -405,6 +518,7 @@ if (!window.supabase) {
 } else {
   db = window.supabase.createClient(URL_, KEY);
   [...nav.children].forEach(b => b.onclick = () => show(b.dataset.v));
+  chatBtn.onclick = () => show("chats");
   db.auth.onAuthStateChange((event, session) => setTimeout(() => {
     const was = me && me.id; me = session && session.user;
     if (event === "PASSWORD_RECOVERY") newPasswordScreen();
