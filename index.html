@@ -43,6 +43,10 @@ details.menu{position:relative}details.menu summary{list-style:none;cursor:point
 details.menu summary::-webkit-details-marker{display:none}
 details.menu>div{position:fixed;left:0;right:0;bottom:0;z-index:8;max-width:560px;max-height:75vh;overflow-y:auto;margin:auto;background:var(--card);border:1px solid var(--line);border-radius:22px 22px 0 0;box-shadow:0 -10px 40px rgba(5,20,45,.35);padding:10px 10px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column}
 details.menu>div button{border:0;justify-content:flex-start;background:none}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}.grid .photo{height:160px}.grid .photo:first-child:nth-last-child(3){grid-column:span 2}
+.poll{display:flex;flex-direction:column;gap:6px}.poll button{justify-content:flex-start;width:100%;text-align:left}
+.bar{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:12px;background:linear-gradient(90deg,var(--soft) var(--w),transparent var(--w));border:1px solid var(--line);overflow-wrap:anywhere}.bar.on{border-color:var(--acc);font-weight:700}
+select{font:inherit;color:var(--fg);background:var(--soft);border:0;border-radius:12px;padding:10px}
 .quote{border:1px solid var(--line);border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
 .cm.reply{margin-left:24px}
 .cm{border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
@@ -147,12 +151,20 @@ async function shrink(file, max) {
   return blob;
 }
 async function upload(file, max) {
-  const path = me.id + "/" + Date.now() + ".jpg";
+  const path = me.id + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 7) + ".jpg";
   await run(db.storage.from("media").upload(path, await shrink(file, max), { contentType: "image/jpeg" }));
   return path;
 }
 const pic = path => db.storage.from("media").getPublicUrl(path).data.publicUrl;
 const removePic = path => path ? db.storage.from("media").remove([path]) : null;
+const imagesOf = p => [p.image_path, ...(p.more_images || [])].filter(Boolean);
+const removePics = list => list.length ? db.storage.from("media").remove(list) : null;
+function gallery(p, alt) {
+  const list = imagesOf(p);
+  if (!list.length) return "";
+  const imgs = list.map(path => el("img", { className: "photo", src: pic(path), alt, loading: "lazy" }));
+  return list.length === 1 ? imgs[0] : el("div", { className: "grid" }, ...imgs);
+}
 const avatar = p => p.avatar_path
   ? el("img", { className: "av", src: pic(p.avatar_path), alt: "" })
   : el("span", { className: "av", textContent: (p.display_name || "?").slice(0, 1).toUpperCase() });
@@ -169,7 +181,7 @@ const picker = (input, label) => {
     if (preview.src) URL.revokeObjectURL(preview.src);
     preview.hidden = !f;
     if (f) preview.src = URL.createObjectURL(f);
-    text.textContent = f ? "Photo badlein" : "📷 " + label;
+    text.textContent = input.files.length > 1 ? input.files.length + " photo chuni gayi" : f ? "Photo badlein" : "📷 " + label;
   };
   return el("label", { className: "file" }, preview, text, input);
 };
@@ -282,13 +294,19 @@ async function exploreScreen(mine, query) {
     await feed(posts, { search: text }, mine);
     if (mine === turn && my === latest) out.replaceChildren(users, el("h2", { textContent: "Post" }), posts);
   }
-  view.replaceChildren(form("Khojein", [q], search), out);
+  const trends = el("div");
+  view.replaceChildren(form("Khojein", [q], search), trends, out);
+  if (!query) run(db.rpc("trending")).then(rows => {
+    if (mine === turn && rows.length) trends.replaceChildren(el("div", { className: "box" },
+      el("h2", { textContent: "🔥 Trending" }),
+      ...rows.map(r => btn(r.tag + " · " + r.people + " log", () => show("explore", r.tag)))));
+  }).catch(e => console.error(e));
   await search();
 }
 
 async function adminScreen(mine) {
   const [reports, banned] = await Promise.all([
-    run(db.from("reports").select("id,reason,posts(id,body,image_path,user_id,profiles!posts_user_id_fkey(username))").order("created_at").limit(50)),
+    run(db.from("reports").select("id,reason,posts(id,body,image_path,more_images,user_id,profiles!posts_user_id_fkey(username))").order("created_at").limit(50)),
     run(db.from("banned").select("user_id,profiles(username)"))]);
   if (mine !== turn) return;
   const sure = (label, fn) => btn(label, async b => {
@@ -299,10 +317,10 @@ async function adminScreen(mine) {
     ...reports.map(r => el("div", { className: "box" },
       el("strong", { textContent: "@" + r.posts.profiles.username }),
       el("p", { className: "text", textContent: r.posts.body }),
-      r.posts.image_path ? el("img", { className: "photo", src: pic(r.posts.image_path), alt: "Reported photo" }) : null,
+      gallery(r.posts, "Reported photo"),
       note("Wajah: " + r.reason),
       el("div", { className: "row" },
-        sure("Post hatayein", async () => { await run(db.from("posts").delete().eq("id", r.posts.id)); await removePic(r.posts.image_path); }),
+        sure("Post hatayein", async () => { await run(db.from("posts").delete().eq("id", r.posts.id)); await removePics(imagesOf(r.posts)); }),
         r.posts.user_id === me.id ? null : sure("User suspend karein", async () => {
           if (!banned.some(x => x.user_id === r.posts.user_id)) await run(db.from("banned").insert({ user_id: r.posts.user_id }));
           say("User suspend ho gaya.");
@@ -319,7 +337,7 @@ const CONTACT = "";
 const contactLine = CONTACT ? "Sampark: " + CONTACT : "Sampark email jald joda jayega.";
 const DOCS = {
   privacy: ["Privacy Policy", [
-    ["Hum kya rakhte hain", "Aapka email, password (surakshit roop mein, padhne layak nahi), naam, username, bio, location, website, bookmark, photo, post, comment, like, follow, block, report, notification aur chat message."],
+    ["Hum kya rakhte hain", "Aapka email, password (surakshit roop mein, padhne layak nahi), naam, username, bio, location, website, bookmark, poll vote, photo, post, comment, like, follow, block, report, notification aur chat message."],
     ["Kyon", "Sirf WhiteSky chalane, aapko login karane aur platform ko surakshit rakhne ke liye. Hum aapka data bechte nahi hain."],
     ["Kaun dekh sakta hai", "Naam, username, bio aur follow list login karne wale logon ko dikh sakti hai. Post aur comment bhi dikhte hain, lekin private account ki post sirf manzoor followers ko. Photo ka link jiske paas ho, wo use dekh sakta hai. Chat sirf bhejne aur paane wale ko app mein dikhta hai, lekin end-to-end encrypted nahi hai, isliye WhiteSky chalane wala database mein use dekh sakta hai."],
     ["Data kahan hai", "Database aur photo Supabase ke server (Ireland) par hain. Website GitHub Pages par hai, aur kuch code jsDelivr se load hota hai. In sevaon ko aapka IP address jaisi takneeki jankari mil sakti hai. Login yaad rakhne ke liye aapke browser mein data rehta hai."],
@@ -440,7 +458,29 @@ function newPasswordScreen() {
 }
 
 const QUOTED = "quoted(id,body,image_path,user_id,profiles!posts_user_id_fkey(username,display_name))";
-const POST = "id,quote_id,pinned," + QUOTED + ",edited_at,bookmarks(user_id),body,created_at,user_id,image_path,profiles!posts_user_id_fkey(username,display_name,avatar_path,private),likes(user_id),reposts(user_id),comments(id)";
+const POST = "id,more_images,poll_options,poll_ends,poll_counts,poll_votes(user_id,choice),quote_id,pinned," + QUOTED + ",edited_at,bookmarks(user_id),body,created_at,user_id,image_path,profiles!posts_user_id_fkey(username,display_name,avatar_path,private),likes(user_id),reposts(user_id),comments(id)";
+
+function pollBox(p) {
+  const box = el("div", { className: "poll" });
+  const mineVote = (p.poll_votes || []).find(v => v.user_id === me.id);
+  const over = new Date(p.poll_ends) <= new Date();
+  const paint = (counts, choice) => {
+    const total = counts.reduce((a, b) => a + b, 0);
+    const end = new Date(p.poll_ends).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    box.replaceChildren(...p.poll_options.map((o, i) => {
+      if (!choice && !over) return btn(o, async () => {
+        await run(db.from("poll_votes").insert({ post_id: p.id, choice: i + 1 }));
+        const next = counts.slice(); next[i]++; paint(next, i + 1);
+      });
+      const pct = total ? Math.round(counts[i] * 100 / total) : 0;
+      const bar = el("div", { className: "bar" + (choice === i + 1 ? " on" : "") }, el("span", { textContent: o }), el("span", { textContent: pct + "%" }));
+      bar.style.setProperty("--w", pct + "%");
+      return bar;
+    }), note(total + " vote · " + (over ? "poll band" : end + " tak")));
+  };
+  paint(p.poll_counts || p.poll_options.map(() => 0), mineVote && mineVote.choice);
+  return box;
+}
 
 function postCard(p, following) {
   const card = el("article", { className: "post" });
@@ -452,7 +492,8 @@ function postCard(p, following) {
         el("span", { className: "mut", textContent: "@" + p.profiles.username + " · " + ago(p.created_at) + (p.edited_at ? " · badla gaya" : "") + (p.pinned ? " · 📌" : "") })),
       more),
     richText(p.body));
-  if (p.image_path) card.append(el("img", { className: "photo", src: pic(p.image_path), alt: "Post ki photo", loading: "lazy" }));
+  card.append(gallery(p, "Post ki photo"));
+  if (p.poll_options) card.append(pollBox(p));
   if (p.quote_id) {
     const q = p.quoted;
     const inner = el("div", { className: "quote" });
@@ -538,7 +579,7 @@ function postCard(p, following) {
   let sure = false;
   if (mine) menu.append(btn("Post hatayein", async b => {
     if (!sure) { sure = true; b.textContent = "Pakka hatayein?"; return; }
-    await run(db.from("posts").delete().eq("id", p.id)); await removePic(p.image_path); card.remove();
+    await run(db.from("posts").delete().eq("id", p.id)); await removePics(imagesOf(p)); card.remove();
   }));
   else menu.append(
     followBtn({ id: p.user_id, ...p.profiles }, following),
@@ -696,13 +737,26 @@ async function show(name, query) {
     if (name === "post") {
       const t = el("textarea", { maxLength: 280, rows: 5, placeholder: "Kya chal raha hai?" });
       t.setAttribute("aria-label", "Naya post");
-      const photo = photoInput("Photo jodein");
-      view.replaceChildren(form("Post karein", [query ? note("❝ @" + query.username + " ki post quote kar rahe hain") : "", t, picker(photo, "Photo jodein")], async () => {
-        const body = t.value.trim(), file = photo.files[0];
-        if (!body && !file) { say("Kuch likhein ya photo chunein.", true); return; }
-        const image_path = file ? await upload(file, 1280) : null;
-        try { await run(db.from("posts").insert({ body, image_path, ...(query ? { quote_id: query.id } : {}) })); }
-        catch (e) { await removePic(image_path); throw e; }
+      const photo = photoInput("Photo jodein"); photo.multiple = true;
+      const options = [1, 2, 3, 4].map(i => field("text", "Option " + i + (i > 2 ? " (marzi se)" : ""), { maxLength: 40, required: false }));
+      const days = el("select", {}, ...[1, 3, 7].map(d => el("option", { value: d, textContent: d + " din chalega" })));
+      days.setAttribute("aria-label", "Poll kitne din chalega");
+      const poll = el("details", { className: "fold" }, el("summary", { textContent: "📊 Poll jodein" }), el("div", {}, ...options, days));
+      view.replaceChildren(form("Post karein", [query ? note("❝ @" + query.username + " ki post quote kar rahe hain") : "", t, picker(photo, "Photo jodein (4 tak)"), poll], async () => {
+        const body = t.value.trim(), files = [...photo.files];
+        const choices = options.map(o => o.value.trim()).filter(Boolean);
+        if (files.length > 4) { say("Zyada se zyada 4 photo chunein.", true); return; }
+        if (choices.length === 1) { say("Poll mein kam se kam 2 option likhein.", true); return; }
+        if (choices.length && !body) { say("Poll ke saath sawaal likhein.", true); return; }
+        if (!body && !files.length) { say("Kuch likhein ya photo chunein.", true); return; }
+        const paths = [];
+        try {
+          for (const f of files) paths.push(await upload(f, 1280));
+          const row = { body, image_path: paths[0] || null, more_images: paths.slice(1) };
+          if (query) row.quote_id = query.id;
+          if (choices.length) { row.poll_options = choices; row.poll_ends = new Date(Date.now() + days.value * 86400000).toISOString(); }
+          await run(db.from("posts").insert(row));
+        } catch (e) { await removePics(paths); throw e; }
         show("home");
       }));
     } else if (name === "chats") {
