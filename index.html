@@ -41,8 +41,10 @@ button.on{color:var(--acc);border-color:var(--acc)}
 .acts button.like.on{color:var(--like)}.acts button.like.on svg{fill:currentColor}.acts button.rp.on{color:var(--rep)}
 details.menu{position:relative}details.menu summary{list-style:none;cursor:pointer;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--mut);font-size:20px;font-weight:700}
 details.menu summary::-webkit-details-marker{display:none}
-details.menu>div{position:absolute;right:0;top:40px;z-index:4;min-width:210px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 32px rgba(10,30,60,.2);padding:6px;display:flex;flex-direction:column}
+details.menu>div{position:fixed;left:0;right:0;bottom:0;z-index:8;max-width:560px;max-height:75vh;overflow-y:auto;margin:auto;background:var(--card);border:1px solid var(--line);border-radius:22px 22px 0 0;box-shadow:0 -10px 40px rgba(5,20,45,.35);padding:10px 10px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column}
 details.menu>div button{border:0;justify-content:flex-start;background:none}
+.quote{border:1px solid var(--line);border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.cm.reply{margin-left:24px}
 .cm{border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
 .post .box{background:var(--soft);border:0;padding:12px}.post .box .box{padding:0;background:none}.post .box input{background:var(--card)}
 .file{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px;border:1.5px dashed var(--line);border-radius:14px;color:var(--acc);font-weight:600;cursor:pointer;text-align:center}
@@ -182,19 +184,34 @@ function richText(body) {
   }));
 }
 
+let requested = new Set();
 async function followingSet() {
-  const rows = await run(db.from("follows").select("following_id").eq("follower_id", me.id));
+  const [rows, asked] = await Promise.all([
+    run(db.from("follows").select("following_id").eq("follower_id", me.id)),
+    run(db.from("follow_requests").select("target_id").eq("requester_id", me.id))]);
+  requested = new Set(asked.map(r => r.target_id));
   return new Set(rows.map(f => f.following_id));
 }
-const followBtn = (id, following) => {
-  let on = following.has(id);
-  return btn(on ? "Unfollow" : "Follow", async b => {
-    await run(on ? db.from("follows").delete().eq("follower_id", me.id).eq("following_id", id)
-                 : db.from("follows").insert({ following_id: id }));
-    on = !on; b.textContent = on ? "Unfollow" : "Follow";
-    on ? following.add(id) : following.delete(id);
+// private account ko pehle request jati hai
+const followBtn = (user, following) => {
+  const label = () => following.has(user.id) ? "Unfollow" : requested.has(user.id) ? "Request wapas lein" : "Follow";
+  return btn(label(), async b => {
+    if (following.has(user.id)) {
+      await run(db.from("follows").delete().eq("follower_id", me.id).eq("following_id", user.id)); following.delete(user.id);
+    } else if (requested.has(user.id)) {
+      await run(db.from("follow_requests").delete().eq("requester_id", me.id).eq("target_id", user.id)); requested.delete(user.id);
+    } else if (user.private) {
+      await run(db.from("follow_requests").insert({ target_id: user.id })); requested.add(user.id); say("Follow request bhej di.");
+    } else {
+      await run(db.from("follows").insert({ following_id: user.id })); following.add(user.id);
+    }
+    b.textContent = label();
   });
 };
+async function mutedSet() {
+  const rows = await run(db.from("mutes").select("muted_id").eq("muter_id", me.id));
+  return new Set(rows.map(m => m.muted_id));
+}
 
 async function badge() {
   if (!me) return;
@@ -215,17 +232,25 @@ function listen() {
 
 async function alertsScreen(mine) {
   const rows = await run(db.from("notifications")
-    .select("id,type,read,created_at,posts(body),profiles!notifications_actor_id_fkey(username,display_name,avatar_path)")
+    .select("id,type,read,created_at,actor_id,posts(body),profiles!notifications_actor_id_fkey(username,display_name,avatar_path)")
     .order("created_at", { ascending: false }).limit(50));
+  const [muted, requests] = await Promise.all([mutedSet(), run(db.from("follow_requests")
+    .select("requester_id,profiles!follow_requests_requester_id_fkey(id,username,display_name,avatar_path)").eq("target_id", me.id))]);
   if (mine !== turn) return;
-  const words = { like: "ne aapka post like kiya", repost: "ne aapka post repost kiya", comment: "ne aapke post par comment kiya", mention: "ne aapko mention kiya", follow: "ne aapko follow kiya" };
+  const shown = rows.filter(n => !muted.has(n.actor_id));
+  const words = { like: "ne aapka post like kiya", repost: "ne aapka post repost kiya", comment: "ne aapke post par comment kiya", mention: "ne aapko mention kiya", reply: "ne aapke comment ka reply kiya", request: "ne follow request bheji", follow: "ne aapko follow kiya" };
   view.replaceChildren(el("h2", { textContent: "Notifications" }),
-    ...rows.map(n => el("div", { className: "box" },
+    ...requests.map(r => el("div", { className: "box" },
+      el("div", { className: "row" }, avatar(r.profiles), el("strong", { textContent: "@" + r.profiles.username + " follow karna chahte hain" })),
+      el("div", { className: "row" },
+        btn("Manzoor", async () => { await run(db.rpc("approve_follow", { requester: r.requester_id })); show("alerts"); }, "on"),
+        btn("Mana karein", async () => { await run(db.from("follow_requests").delete().eq("requester_id", r.requester_id).eq("target_id", me.id)); show("alerts"); })))),
+    ...shown.map(n => el("div", { className: "box" },
       el("div", { className: "row" }, avatar(n.profiles),
         el("strong", { textContent: (n.read ? "" : "● ") + "@" + n.profiles.username + " " + words[n.type] })),
       n.posts && n.posts.body ? note(n.posts.body) : null,
       note(new Date(n.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })))),
-    rows.length ? btn("Sab saaf karein", async () => {
+    shown.length ? btn("Sab saaf karein", async () => {
       await run(db.from("notifications").delete().eq("user_id", me.id)); show("alerts");
     }) : note("Abhi koi notification nahi hai."));
   await run(db.from("notifications").update({ read: true }).eq("user_id", me.id).eq("read", false));
@@ -241,7 +266,7 @@ async function exploreScreen(mine, query) {
     const users = el("div"), posts = el("div");
     if (text && !text.startsWith("#")) {
       const like = "%" + text.replace(/^@/, "").replace(/[\\%_]/g, "\\$&") + "%";
-      const cols = "id,username,display_name,avatar_path";
+      const cols = "id,username,display_name,avatar_path,private";
       const [a, b, following] = await Promise.all([
         run(db.from("profiles").select(cols).ilike("username", like).limit(10)),
         run(db.from("profiles").select(cols).ilike("display_name", like).limit(10)),
@@ -250,7 +275,7 @@ async function exploreScreen(mine, query) {
       users.append(el("h2", { textContent: "Log" }), ...found.map(u => el("div", { className: "box" },
         el("div", { className: "row" }, avatar(u),
           el("strong", { textContent: u.display_name + " @" + u.username }),
-          u.id === me.id ? null : followBtn(u.id, following),
+          u.id === me.id ? null : followBtn(u, following),
           u.id === me.id ? null : messageBtn(u)))));
       if (!found.length) users.append(note("Koi user nahi mila."));
     }
@@ -296,7 +321,7 @@ const DOCS = {
   privacy: ["Privacy Policy", [
     ["Hum kya rakhte hain", "Aapka email, password (surakshit roop mein, padhne layak nahi), naam, username, bio, location, website, bookmark, photo, post, comment, like, follow, block, report, notification aur chat message."],
     ["Kyon", "Sirf WhiteSky chalane, aapko login karane aur platform ko surakshit rakhne ke liye. Hum aapka data bechte nahi hain."],
-    ["Kaun dekh sakta hai", "Naam, username, bio, post, photo, like, comment aur follow sabko dikh sakte hain. Photo ka link jiske paas ho, wo use dekh sakta hai. Chat sirf bhejne aur paane wale ko app mein dikhta hai, lekin end-to-end encrypted nahi hai, isliye WhiteSky chalane wala database mein use dekh sakta hai."],
+    ["Kaun dekh sakta hai", "Naam, username, bio aur follow list login karne wale logon ko dikh sakti hai. Post aur comment bhi dikhte hain, lekin private account ki post sirf manzoor followers ko. Photo ka link jiske paas ho, wo use dekh sakta hai. Chat sirf bhejne aur paane wale ko app mein dikhta hai, lekin end-to-end encrypted nahi hai, isliye WhiteSky chalane wala database mein use dekh sakta hai."],
     ["Data kahan hai", "Database aur photo Supabase ke server (Ireland) par hain. Website GitHub Pages par hai, aur kuch code jsDelivr se load hota hai. In sevaon ko aapka IP address jaisi takneeki jankari mil sakti hai. Login yaad rakhne ke liye aapke browser mein data rehta hai."],
     ["Data mitana", "Profile mein Account delete se aapka account, post, photo aur message mita diye jate hain. Seva dene walon ke backup mein kuch samay tak copy reh sakti hai."],
     ["Umar", "WhiteSky sirf 18 saal ya usse upar ke logon ke liye hai."]]],
@@ -414,7 +439,8 @@ function newPasswordScreen() {
   }));
 }
 
-const POST = "id,edited_at,bookmarks(user_id),body,created_at,user_id,image_path,profiles!posts_user_id_fkey(username,display_name,avatar_path),likes(user_id),reposts(user_id),comments(id)";
+const QUOTED = "quoted(id,body,image_path,user_id,profiles!posts_user_id_fkey(username,display_name))";
+const POST = "id,quote_id,pinned," + QUOTED + ",edited_at,bookmarks(user_id),body,created_at,user_id,image_path,profiles!posts_user_id_fkey(username,display_name,avatar_path,private),likes(user_id),reposts(user_id),comments(id)";
 
 function postCard(p, following) {
   const card = el("article", { className: "post" });
@@ -423,10 +449,20 @@ function postCard(p, following) {
   card.append(
     el("div", { className: "head" }, avatar(p.profiles),
       el("div", { className: "who" }, el("strong", { textContent: p.profiles.display_name }),
-        el("span", { className: "mut", textContent: "@" + p.profiles.username + " · " + ago(p.created_at) + (p.edited_at ? " · badla gaya" : "") })),
+        el("span", { className: "mut", textContent: "@" + p.profiles.username + " · " + ago(p.created_at) + (p.edited_at ? " · badla gaya" : "") + (p.pinned ? " · 📌" : "") })),
       more),
     richText(p.body));
   if (p.image_path) card.append(el("img", { className: "photo", src: pic(p.image_path), alt: "Post ki photo", loading: "lazy" }));
+  if (p.quote_id) {
+    const q = p.quoted;
+    const inner = el("div", { className: "quote" });
+    if (q) {
+      inner.append(el("strong", { textContent: q.profiles.display_name + " @" + q.profiles.username }), richText(q.body));
+      if (q.image_path) inner.append(el("img", { className: "photo", src: pic(q.image_path), alt: "Quote ki gayi photo", loading: "lazy" }));
+      inner.onclick = e => { if (!e.target.closest("button")) show("single", q.id); };
+    } else inner.append(note("Yeh post ab aap nahi dekh sakte."));
+    card.append(inner);
+  }
   card.querySelectorAll(".head > .av, .head > .who").forEach(x => x.onclick = () => show("user", p.user_id));
 
   let saved = p.bookmarks.some(x => x.user_id === me.id);
@@ -440,6 +476,12 @@ function postCard(p, following) {
     const url = location.origin + location.pathname + "#post=" + p.id;
     if (navigator.share) { try { await navigator.share({ title: "WhiteSky", url }); return; } catch (e) { if (e.name === "AbortError") return; } }
     try { await navigator.clipboard.writeText(url); say("Link copy ho gaya."); } catch (e) { say(url); }
+  }));
+  if (!p.profiles.private) menu.append(btn("❝ Quote post", () => show("post", { id: p.id, username: p.profiles.username })));
+  if (mine) menu.append(btn(p.pinned ? "Unpin karein" : "📌 Profile par pin karein", async () => {
+    if (!p.pinned) await run(db.from("posts").update({ pinned: false }).eq("user_id", me.id).eq("pinned", true));
+    await run(db.from("posts").update({ pinned: !p.pinned }).eq("id", p.id));
+    show("me");
   }));
   if (mine) menu.append(btn("✏️ Edit", () => {
     const t = el("textarea", { maxLength: 280, rows: 4, value: p.body });
@@ -469,15 +511,22 @@ function postCard(p, following) {
 
   const box = el("div", { className: "box", hidden: true });
   const loadComments = async () => {
-    const list = await run(db.from("comments").select("id,body,user_id,profiles!comments_user_id_fkey(username)").eq("post_id", p.id).order("created_at").limit(100));
+    const list = await run(db.from("comments").select("id,parent_id,body,user_id,profiles!comments_user_id_fkey(username)").eq("post_id", p.id).order("created_at").limit(200));
     const input = field("text", "Comment likhein", { maxLength: 280 });
+    let replyTo = null;
+    const ids = new Set(list.map(c => c.id));
+    const row = (c, depth) => {
+      const line = el("div", { className: "cm" + (depth ? " reply" : "") },
+        el("strong", { textContent: "@" + c.profiles.username + ": " }), c.body, " ",
+        btn("Reply", () => { replyTo = c.id; input.placeholder = "@" + c.profiles.username + " ko reply"; input.focus(); }, "tag"), " ",
+        c.user_id === me.id ? btn("Hatayein", async () => { await run(db.from("comments").delete().eq("id", c.id)); await loadComments(); }, "tag") : null);
+      return [line, ...list.filter(r => r.parent_id === c.id).flatMap(r => row(r, depth + 1))];
+    };
     box.replaceChildren(
-      ...list.map(c => el("div", { className: "cm" },
-        el("strong", { textContent: "@" + c.profiles.username + ": " }), c.body,
-        c.user_id === me.id ? btn("Hatayein", async () => { await run(db.from("comments").delete().eq("id", c.id)); await loadComments(); }) : null)),
+      ...list.filter(c => !ids.has(c.parent_id)).flatMap(c => row(c, 0)),
       form("Bhejein", [input], async () => {
         if (!input.value.trim()) return;
-        await run(db.from("comments").insert({ post_id: p.id, body: input.value.trim() })); await loadComments();
+        await run(db.from("comments").insert({ post_id: p.id, parent_id: replyTo, body: input.value.trim() })); await loadComments();
       }));
   };
 
@@ -492,11 +541,9 @@ function postCard(p, following) {
     await run(db.from("posts").delete().eq("id", p.id)); await removePic(p.image_path); card.remove();
   }));
   else menu.append(
-    btn(following.has(p.user_id) ? "Unfollow" : "Follow", async () => {
-      await run(following.has(p.user_id)
-        ? db.from("follows").delete().eq("follower_id", me.id).eq("following_id", p.user_id)
-        : db.from("follows").insert({ following_id: p.user_id }));
-      show(tab);
+    followBtn({ id: p.user_id, ...p.profiles }, following),
+    btn("🔇 Mute", async () => {
+      await run(db.from("mutes").insert({ muted_id: p.user_id })); say("Mute ho gaya. Settings se hata sakte hain."); show("home");
     }),
     messageBtn({ id: p.user_id, ...p.profiles }),
     btn("Report", async b => {
@@ -506,7 +553,7 @@ function postCard(p, following) {
     }),
     btn("Block", async b => {
       if (b.textContent === "Block") { b.textContent = "Pakka block karein?"; return; }
-      await run(db.from("blocks").insert({ blocked_id: p.user_id })); show(tab);
+      await run(db.from("blocks").insert({ blocked_id: p.user_id })); show("home");
     }));
   card.append(actions, box);
   return card;
@@ -514,16 +561,18 @@ function postCard(p, following) {
 
 // 20-20 post karke load karta hai
 async function feed(target, { search, author, onlyFollowing, id, bookmarked }, mine) {
-  const following = await followingSet();
+  const [following, muted] = await Promise.all([followingSet(), mutedSet()]);
   const list = el("div", { className: "box plain" });
   let from = 0;
   const more = btn("Aur dikhayein", load);
   async function load() {
     let q = db.from("posts").select(bookmarked ? POST.replace("bookmarks(", "bookmarks!inner(") : POST).order("created_at", { ascending: false }).range(from, from + 19);
+    if (author) q = db.from("posts").select(POST).order("pinned", { ascending: false }).order("created_at", { ascending: false }).range(from, from + 19);
     if (search) q = q.ilike("body", "%" + search.replace(/[\\%_]/g, "\\$&") + "%");
     if (author) q = q.eq("user_id", author);
     if (id) q = q.eq("id", id);
     if (onlyFollowing) q = q.in("user_id", [me.id, ...following]);
+    if (muted.size && !author && !id && !bookmarked) q = q.not("user_id", "in", "(" + [...muted].join(",") + ")");
     const rows = await run(q);
     list.append(...rows.map(p => postCard(p, following)));
     from += rows.length; more.hidden = rows.length < 20;
@@ -555,9 +604,10 @@ async function userScreen(mine, id) {
   if (!p) { view.replaceChildren(note("Yeh profile nahi mili.")); return; }
   const posts = el("div");
   view.replaceChildren(
-    profileCard(p, a.count, b.count, el("div", { className: "row" }, followBtn(id, following), messageBtn(p))),
+    profileCard(p, a.count, b.count, el("div", { className: "row" }, followBtn(p, following), messageBtn(p))),
     el("h2", { textContent: "Post" }), posts);
-  await feed(posts, { author: id }, mine);
+  if (p.private && !following.has(id)) posts.append(note("🔒 Yeh private account hai. Post dekhne ke liye follow request bhejein."));
+  else await feed(posts, { author: id }, mine);
 }
 async function listScreen(mine, { id, kind }) {
   const followers = kind === "followers";
@@ -568,7 +618,10 @@ async function listScreen(mine, { id, kind }) {
   view.replaceChildren(btn("← Profile", () => show("user", id)),
     el("h2", { textContent: followers ? "Followers" : "Following" }),
     ...rows.map(({ p }) => el("div", { className: "box" }, el("div", { className: "row" }, avatar(p),
-      btn(p.display_name + " @" + p.username, () => show("user", p.id))))),
+      btn(p.display_name + " @" + p.username, () => show("user", p.id)),
+      followers && id === me.id ? btn("Hatayein", async () => {
+        await run(db.from("follows").delete().eq("follower_id", p.id).eq("following_id", me.id)); show("list", { id, kind });
+      }) : null))),
     rows.length ? "" : note("Abhi koi nahi hai."));
 }
 async function savedScreen(mine, options, title) {
@@ -593,6 +646,8 @@ async function profileScreen(mine) {
   const fold = (title, ...kids) => el("details", { className: "fold" }, el("summary", { textContent: title }), el("div", {}, ...kids));
   const place = field("text", "Location", { value: p.location || "", maxLength: 60, required: false });
   const site = field("url", "Website (https://...)", { value: p.website || "", maxLength: 100, required: false, pattern: "https?://.+" });
+  const mutes = await run(db.from("mutes").select("muted_id,profiles!mutes_muted_id_fkey(username)"));
+  if (mine !== turn) return;
   const newPass = field("password", "Naya password", { minLength: 8, autocomplete: "new-password" });
   view.replaceChildren(
     profileCard(p, a.count, b.count),
@@ -609,6 +664,12 @@ async function profileScreen(mine) {
         say("Profile save ho gayi."); show("me");
       })),
     fold("⚙️ Settings",
+      btn(p.private ? "🔒 Private account: ON" : "🌐 Private account: OFF", async () => {
+        await run(db.from("profiles").update({ private: !p.private }).eq("id", me.id)); show("me");
+      }, p.private ? "on" : ""),
+      ...mutes.map(x => btn("Unmute @" + x.profiles.username, async () => {
+        await run(db.from("mutes").delete().eq("muted_id", x.muted_id)); show("me");
+      })),
       el("div", { className: "row" }, "Theme:", btn("Phone jaisa", () => setTheme("")), btn("☀️ Light", () => setTheme("light")), btn("🌙 Dark", () => setTheme("dark"))),
       form("Password badlein", [newPass], async () => {
         await run(db.auth.updateUser({ password: newPass.value })); newPass.value = ""; say("Password badal gaya.");
@@ -636,11 +697,11 @@ async function show(name, query) {
       const t = el("textarea", { maxLength: 280, rows: 5, placeholder: "Kya chal raha hai?" });
       t.setAttribute("aria-label", "Naya post");
       const photo = photoInput("Photo jodein");
-      view.replaceChildren(form("Post karein", [t, picker(photo, "Photo jodein")], async () => {
+      view.replaceChildren(form("Post karein", [query ? note("❝ @" + query.username + " ki post quote kar rahe hain") : "", t, picker(photo, "Photo jodein")], async () => {
         const body = t.value.trim(), file = photo.files[0];
         if (!body && !file) { say("Kuch likhein ya photo chunein.", true); return; }
         const image_path = file ? await upload(file, 1280) : null;
-        try { await run(db.from("posts").insert({ body, image_path })); }
+        try { await run(db.from("posts").insert({ body, image_path, ...(query ? { quote_id: query.id } : {}) })); }
         catch (e) { await removePic(image_path); throw e; }
         show("home");
       }));
